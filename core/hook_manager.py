@@ -72,6 +72,13 @@ _SPAWN_GATING_JANITORS = {}
 # verification that only looked at one HookManager instance would report "not
 # armed" for a gate that is very much armed - so it is tracked here.
 _SPAWN_GATING_ARMED = set()
+
+# Latest identity per serial for an armed gate. The spawn-handler closure
+# captures the identity of whichever HookManager armed it, but every GUI
+# request builds a NEW HookManager - so a re-applied Hooks press must be
+# able to update the identity the EXISTING handler uses, without arming a
+# second handler. Keyed by serial, same lifetime as _SPAWN_GATING_ARMED.
+_SPAWN_GATING_IDENTITIES = {}
 _JAVA_BRIDGE_CACHE: Optional[str] = None
 
 
@@ -325,6 +332,18 @@ class HookManager:
         if ok:
             self._frida_server_started = True
             self.last_error = None
+            # The server was (re)started: every Frida session and the spawn
+            # gate died with the old process. Drop the dead entries so the
+            # "already hooked" / "already armed" checks don't lie about the
+            # new server (they would otherwise skip re-hooking forever).
+            detach_device_sessions(serial)
+            with _LIVE_LOCK:
+                _SPAWN_GATING_DEVICES.pop(serial, None)
+                _SPAWN_GATING_ARMED.discard(serial)
+                _SPAWN_GATING_IDENTITIES.pop(serial, None)
+                janitor = _SPAWN_GATING_JANITORS.pop(serial, None)
+            if janitor is not None:
+                janitor[0].set()
             return True
 
         self.last_error = manager.last_error or message
@@ -983,11 +1002,25 @@ class HookManager:
         renderer processes (<pkg>:privileged_process0) are followed up with the
         GPU-only script so WebGL shows the spoofed GPU instead of SwiftShader.
         """
-        if self._spawn_gating_enabled:
-            # Update identity if gating is already running
-            self._spawn_gating_identity = identity
-            return True
         self._spawn_gating_identity = identity
+
+        # Process-wide idempotency. Every GUI request builds a NEW
+        # HookManager, so the instance flag above can never see a gate armed
+        # by an earlier request. Without this check, each Hooks press
+        # registers ANOTHER "spawn-added" handler on the same Frida device:
+        # N handlers race to inject every app N times (and the old handler
+        # closures leak - the device keeps them forever).
+        _serial = self.device_serial or ""
+        with _LIVE_LOCK:
+            _already_armed = (_serial in _SPAWN_GATING_ARMED
+                              and _serial in _SPAWN_GATING_DEVICES)
+        if _already_armed:
+            with _LIVE_LOCK:
+                _SPAWN_GATING_IDENTITIES[_serial] = identity
+            self._spawn_gating_enabled = True
+            print("[HookManager] Spawn gating already armed "
+                  "(keeping the existing handler, identity updated)")
+            return True
 
         try:
             import frida
@@ -1093,7 +1126,7 @@ class HookManager:
 
                     thread = threading.Thread(
                         target=self._spawn_inject_worker,
-                        args=(device, serial, pid, pkg, identity, is_lw, is_renderer_suffix),
+                        args=(device, serial, pid, pkg, identity, False, is_renderer_suffix),
                         daemon=True,
                         name=f"spawn-inject-{pkg}-{pid}",
                     )
@@ -1122,6 +1155,7 @@ class HookManager:
                 with _LIVE_LOCK:
                     _SPAWN_GATING_DEVICES[serial or ""] = (device, _on_spawned)
                     _SPAWN_GATING_ARMED.add(serial or "")
+                    _SPAWN_GATING_IDENTITIES[serial or ""] = identity
                     stale = _SPAWN_GATING_JANITORS.get(serial or "")
                 if stale is not None:
                     stale[0].set()  # stop the previous janitor for this serial
@@ -1129,6 +1163,10 @@ class HookManager:
                 print("[HookManager] Spawn gating enabled (all new apps will be hooked)")
                 return True
             except Exception as e:
+                try:
+                    device.off("spawn-added", _on_spawned)
+                except Exception:
+                    pass
                 self.last_error = f"Could not enable spawn gating: {e}"
                 print(f"[HookManager] {self.last_error}")
                 return False
@@ -1150,7 +1188,8 @@ class HookManager:
             # Skip if already hooked
             key = (serial or "", pkg)
             with _LIVE_LOCK:
-                if key in _LIVE_SESSIONS:
+                existing = _LIVE_SESSIONS.get(key)
+                if existing and existing.get("pid") == pid:
                     try:
                         device.resume(pid)
                     except Exception:
@@ -1158,7 +1197,10 @@ class HookManager:
                     return
 
             session = device.attach(pid)
-            use_identity = identity or self._spawn_gating_identity or {}
+            # Prefer the latest identity for this serial: a re-applied Hooks
+            # press updates it without re-arming (see _enable_spawn_gating).
+            use_identity = (_SPAWN_GATING_IDENTITIES.get(serial or "")
+                            or identity or self._spawn_gating_identity or {})
 
             if is_renderer:
                 # Chromium renderer/GPU process: GL/EGL hooks only
@@ -1184,6 +1226,17 @@ class HookManager:
                     script_errors.append(desc)
 
             script.on("message", _on_msg)
+
+            def _on_detached(reason, *_args):
+                with _LIVE_LOCK:
+                    current = _LIVE_SESSIONS.get(key)
+                    if current and current.get("session") is session:
+                        _LIVE_SESSIONS.pop(key, None)
+
+            try:
+                session.on("detached", _on_detached)
+            except Exception:
+                pass
             script.load()
 
             if script_errors:
@@ -1332,6 +1385,16 @@ class HookManager:
         Chromium renderer/GPU processes once the main process is hooked.
         """
         serial = self.resolve_serial() or self.device_serial or ""
+
+        # Already hooked in this process: attaching again would load the
+        # script a second time into the same process (double hooks) and
+        # orphan the first session. The detach handler removes the entry
+        # when the process dies, so a present entry means a live session.
+        with _LIVE_LOCK:
+            if (serial, package_name) in _LIVE_SESSIONS:
+                print(f"[HookManager] {package_name} already hooked "
+                      "(skipping re-inject)")
+                return True
 
         # Prefer the Python Frida API (no PATH dependency, retains live session
         # references in _LIVE_SESSIONS, injects Frida 17 Java bridge).
@@ -1598,8 +1661,7 @@ class HookManager:
         # 3) Enable spawn gating (max 8s) - this is what hooks new apps
         def _enable_sg():
             try:
-                self._enable_spawn_gating(identity)
-                self._sg_ok = True
+                self._sg_ok = self._enable_spawn_gating(identity)
             except Exception as e:
                 print(f"[HookManager] Spawn gating setup error: {e}")
                 self._sg_ok = False
@@ -1766,11 +1828,17 @@ class HookManager:
             self._spawn_gating_enabled = False
             serial = getattr(self, "device_serial", None) or ""
             with _LIVE_LOCK:
-                _SPAWN_GATING_DEVICES.pop(serial, None)
+                pinned = _SPAWN_GATING_DEVICES.pop(serial, None)
                 _SPAWN_GATING_ARMED.discard(serial)
+                _SPAWN_GATING_IDENTITIES.pop(serial, None)
                 janitor = _SPAWN_GATING_JANITORS.pop(serial, None)
             if janitor is not None:
                 janitor[0].set()
+            if pinned:
+                try:
+                    pinned[0].off("spawn-added", pinned[1])
+                except Exception:
+                    pass
 
         return ok, "; ".join(detail) or "spawn gating was not enabled"
 
@@ -1845,6 +1913,7 @@ class HookManager:
 
             mgr = FridaServerManager(self.device_serial) if self.device_serial else FridaServerManager()
             mgr.stop_server()
+            detach_device_sessions(self.device_serial)
             self._spawn_gating_enabled = False
             print("[HookManager] Stopped frida-server to clear the armed spawn gate")
         except Exception as exc:
