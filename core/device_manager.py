@@ -1624,6 +1624,26 @@ tag.id={tag_id}
                         "The device is left online - the card shows why."
                     )
 
+            # Select one Polish city per device and restore it on each boot.
+            # Console GPS, time zone and locale are best-effort and reported
+            # separately: none of them implies that network/IP geolocation is PL.
+            try:
+                from core.polish_region import apply_region, choose_city
+                device = self._load_device(name) or device
+                city = choose_city(device.get("polish_city"))
+                device["polish_city"] = city
+                self._save_device(device)
+                region = apply_region(serial, city)
+                device = self._load_device(name) or device
+                device["polish_region_report"] = region
+                self._save_device(device)
+                if region["errors"]:
+                    print(f"[DeviceManager] {name}: Poland region partially applied: {region['errors']}")
+                else:
+                    print(f"[DeviceManager] {name}: Polish city {city}; locale property applies after reboot")
+            except Exception as exc:
+                print(f"[DeviceManager] {name}: Poland region setup failed: {exc}")
+
             # Apply the pending SOCKS proxy that was NOT passed via -http-proxy
             # (SOCKS on the command line causes boot hangs with auth). HTTP
             # proxies passed via -http-proxy are already active; SOCKS proxies
