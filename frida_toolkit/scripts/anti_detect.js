@@ -57,7 +57,11 @@ function _installAntiDetectHooks() {
             safeSetField(Build, "FINGERPRINT", id.fingerprint);
             safeSetField(Build, "DEVICE", id.device);
             safeSetField(Build, "BOARD", id.board);
-            safeSetField(Build, "HARDWARE", id.hardware || id.board);
+            // Combined payloads use `hardware` for the specs object, not a
+            // Build.HARDWARE string. Never assign that object to a Java String.
+            var buildHardware = id.cpuHardware ||
+                (typeof id.hardware === "string" ? id.hardware : id.board);
+            safeSetField(Build, "HARDWARE", buildHardware);
             safeSetField(Build, "PRODUCT", id.productName || id.product || id.device);
             safeSetField(Build, "SERIAL", id.serial);
             safeSetField(Build, "BOOTLOADER", id.bootloader);

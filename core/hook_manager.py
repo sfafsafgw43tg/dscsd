@@ -91,19 +91,31 @@ def _hardware_payload(identity: Dict) -> Dict:
     """
     identity = identity or {}
     specs = identity.get("hardware_specs")
-    if isinstance(specs, dict) and specs.get("ram_reported_mb"):
-        payload = dict(specs)
-    else:
-        try:
-            from profiles.hardware_specs import hardware_spec
+    try:
+        from profiles.hardware_specs import hardware_spec
 
-            payload = hardware_spec(
-                identity.get("model", ""),
-                identity.get("brand", ""),
-                real_ram_mb=identity.get("ram_reported_mb") or None,
-            )
-        except Exception:  # noqa: BLE001 - never let specs break hook generation
-            payload = {}
+        defaults = hardware_spec(
+            identity.get("model", ""), identity.get("brand", ""),
+            real_ram_mb=(specs.get("ram_available_mb") if isinstance(specs, dict) else None)
+                        or identity.get("ram_reported_mb") or None,
+            mode=(specs.get("ram_mode", "retail") if isinstance(specs, dict) else "retail"),
+        )
+        if isinstance(specs, dict):
+            saved_model = specs.get("matched_model")
+            selected_model = defaults.get("matched_model")
+            if saved_model and selected_model and saved_model != selected_model:
+                # A copied or changed identity must not keep another phone's specs.
+                payload = defaults
+            else:
+                # Older saved records may have only some fields; fill gaps from
+                # the selected model without overwriting explicit saved values.
+                payload = {**defaults, **specs}
+                if isinstance(specs.get("screen"), dict):
+                    payload["screen"] = {**defaults.get("screen", {}), **specs["screen"]}
+        else:
+            payload = defaults
+    except Exception:  # noqa: BLE001 - never let specs break hook generation
+        payload = dict(specs) if isinstance(specs, dict) else {}
 
     # Flat mirrors the JS reads directly.
     payload["gpu"] = payload.get("gpu") or identity.get("gl_renderer") or ""
