@@ -157,7 +157,13 @@ for marker in ("settings-pid", "settings-repaired", "crash-buffer"):
 diag = health.diagnose(repair=False)
 check("the crash is detected (not reported healthy)", diag["healthy"] is False,
       json.dumps(diag["steps"])[:300])
-report = health.diagnose()
+# The fake SDK does not run a Frida server or expose its Python API. Model a
+# successful gate disable explicitly instead of depending on Frida being
+# installed on the host running the test.
+from unittest.mock import patch
+from core.hook_manager import HookManager
+with patch.object(HookManager, "disable_spawn_gating", return_value=(True, "spawn gating disabled")):
+    report = health.diagnose()
 check("the cause is Frida injection",
       report["cause"] == "frida_injection", str(report["cause"]))
 check("the cause is explained in words",

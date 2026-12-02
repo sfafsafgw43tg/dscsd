@@ -1778,8 +1778,12 @@ class HookManager:
                     return
                 try:
                     pending = list(device.enumerate_pending_spawn())
-                except Exception:
-                    return  # server gone / gate already off
+                except Exception as exc:
+                    # A transient Frida error does not prove the gate is off.
+                    # Keep retrying until explicitly stopped; otherwise one
+                    # missed sweep permanently removes this safety net.
+                    print(f"[HookManager] Spawn gate janitor retrying: {exc}")
+                    continue
                 for spawn in pending:
                     pid = getattr(spawn, "pid", None)
                     name = getattr(spawn, "identifier", "") or ""
@@ -1832,11 +1836,16 @@ class HookManager:
                     ok = False
                     detail.append(f"could not disable spawn gating: {exc}")
         except ImportError:
-            detail.append("frida module not installed")
+            ok = False
+            detail.append("frida module not installed; cannot confirm spawn gating is disabled")
         except Exception as exc:
             ok = False
             detail.append(f"could not reach frida-server: {exc}")
-        finally:
+
+        # Do not drop the only resume path on a failed disable. The gate may
+        # still hold new processes, including Settings. Keep the handler and
+        # janitor pinned until a successful disable or confirmed server stop.
+        if ok:
             self._spawn_gating_enabled = False
             serial = getattr(self, "device_serial", None) or ""
             with _LIVE_LOCK:
@@ -1884,10 +1893,16 @@ class HookManager:
         # attempt would then fail for a reason that no longer exists.
         try:
             before_ok, before_detail = self.disable_spawn_gating()
-            if before_detail and "was not enabled" not in before_detail:
+            if not before_ok and (self.device_serial or "") in _SPAWN_GATING_ARMED:
+                self.last_error = f"Cannot safely clear existing spawn gate: {before_detail}"
+                print(f"[HookManager] {self.last_error}")
+                return False
+            if before_ok and before_detail and "was not enabled" not in before_detail:
                 print(f"[HookManager] Cleared existing spawn gate first ({before_detail})")
         except Exception as exc:
-            print(f"[HookManager] Pre-flight spawn-gate clear failed: {exc}")
+            self.last_error = f"Pre-flight spawn-gate clear failed: {exc}"
+            print(f"[HookManager] {self.last_error}")
+            return False
 
         if not self.start_frida_server():
             print("[HookManager] Could not start Frida server")

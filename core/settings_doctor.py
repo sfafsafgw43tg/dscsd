@@ -299,10 +299,12 @@ class SettingsHealth:
             done.append("detached Frida sessions")
             mgr = HookManager(self.device_serial)
             try:
-                mgr.disable_spawn_gating()
+                gate_ok, gate_detail = mgr.disable_spawn_gating()
+                if not gate_ok:
+                    return False, f"Could not safely disable spawn gating: {gate_detail}"
                 done.append("spawn gating disabled")
-            except Exception:
-                pass
+            except Exception as exc:
+                return False, f"Could not safely disable spawn gating: {exc}"
         except Exception as exc:
             return False, f"Could not detach Frida sessions: {exc}"
 
@@ -319,11 +321,15 @@ class SettingsHealth:
                 from core.hook_manager import HookManager as _HM
 
                 _ok, detail = _HM(self.device_serial).disable_spawn_gating()
+                if not _ok:
+                    return False, f"Could not safely disable spawn gating: {detail}"
                 if detail and "was not enabled" not in detail:
                     done.append(f"gate cleared before stopping server ({detail})")
-            except Exception:
-                pass
-            self._shell("pkill -f frida-server 2>/dev/null || killall frida-server 2>/dev/null", timeout=15)
+            except Exception as exc:
+                return False, f"Could not safely disable spawn gating: {exc}"
+            stopped, _out, err = self._shell("pkill -f frida-server 2>/dev/null || killall frida-server 2>/dev/null", timeout=15)
+            if not stopped:
+                return False, f"Could not stop frida-server: {err or 'command failed'}"
             done.append("stopped frida-server")
         self._shell(f"am force-stop {SETTINGS_PACKAGE}", timeout=15)
         # Re-register the component so it is not left in a disabled/crashing
