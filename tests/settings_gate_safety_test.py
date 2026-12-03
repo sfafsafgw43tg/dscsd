@@ -48,6 +48,31 @@ class GateSafetyTest(unittest.TestCase):
         self.assertIs(hm._SPAWN_GATING_DEVICES[SERIAL][1], callback)
         self.assertFalse(stop.is_set())
 
+    def test_enumeration_failure_preserves_callback_and_does_not_disarm(self):
+        class Device:
+            def enumerate_pending_spawn(self):
+                raise RuntimeError('enumeration failed')
+            def disable_spawn_gating(self):
+                raise AssertionError('must not disarm without resuming')
+        device = Device()
+        hm._SPAWN_GATING_ARMED.add(SERIAL)
+        hm._SPAWN_GATING_DEVICES[SERIAL] = (device, object())
+        mgr = hm.HookManager(SERIAL)
+        with patch.dict(sys.modules, {'frida': types.ModuleType('frida')}), \
+             patch.object(mgr, '_frida_device', return_value=device):
+            ok, detail = mgr.disable_spawn_gating()
+        self.assertFalse(ok)
+        self.assertIn('enumeration failed', detail)
+        self.assertIn(SERIAL, hm._SPAWN_GATING_ARMED)
+        self.assertIn(SERIAL, hm._SPAWN_GATING_DEVICES)
+
+    def test_failed_rollback_does_not_kill_armed_server(self):
+        mgr = hm.HookManager(SERIAL)
+        with patch.object(mgr, 'disable_spawn_gating', return_value=(False, 'offline')), \
+             patch.object(mgr, '_restart_frida_server_for_rollback') as stop:
+            mgr._abandon_spawn_gating()
+            stop.assert_not_called()
+
     def test_protections_stop_when_known_gate_cannot_be_cleared(self):
         hm._SPAWN_GATING_ARMED.add(SERIAL)
         mgr = hm.HookManager(SERIAL)

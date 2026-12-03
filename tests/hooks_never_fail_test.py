@@ -60,7 +60,8 @@ def load_inject_system_wide():
         "    last_error = None\n"
         "    _verify_ok = None\n"
         "    _gms_result = None\n"
-        "    _sg_ok = None\n",
+        "    _sg_ok = None\n"
+        "    device_serial = 'test-device'\n",
         ns,
     )
     Fake = ns["Fake"]
@@ -69,11 +70,13 @@ def load_inject_system_wide():
         "_verify_frida_ready": lambda self: True,
         "stop_session": lambda self, p: None,
         "inject_hooks": lambda self, *a, **k: True,
-        "_enable_spawn_gating": lambda self, identity: None,
+        "_enable_spawn_gating": lambda self, identity: True,
     }.items():
         setattr(Fake, name, fn)
 
-    g = {"Dict": dict}
+    from core.hook_manager import _LIVE_LOCK, _SPAWN_GATING_SETUP_PENDING
+    g = {"Dict": dict, "_LIVE_LOCK": _LIVE_LOCK,
+         "_SPAWN_GATING_SETUP_PENDING": _SPAWN_GATING_SETUP_PENDING}
     exec(fn_src.replace("    def inject_system_wide", "def inject_system_wide"), g)
     return g["inject_system_wide"], Fake
 

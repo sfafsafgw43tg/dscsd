@@ -79,6 +79,8 @@ _SPAWN_GATING_ARMED = set()
 # able to update the identity the EXISTING handler uses, without arming a
 # second handler. Keyed by serial, same lifetime as _SPAWN_GATING_ARMED.
 _SPAWN_GATING_IDENTITIES = {}
+# Prevent a timed-out setup worker from racing a subsequent Hooks request.
+_SPAWN_GATING_SETUP_PENDING = set()
 _JAVA_BRIDGE_CACHE: Optional[str] = None
 
 
@@ -982,13 +984,13 @@ class HookManager:
                         continue
                 # Try to attach to the main app process (full hooks, not lightweight)
                 try:
-                    self.inject_hooks(
+                    if self.inject_hooks(
                         name, identity,
                         prefer_attach=True,
                         launch_if_stopped=False,
                         allow_protected=False,
-                    )
-                    hooked += 1
+                    ):
+                        hooked += 1
                 except Exception as e:
                     pass  # Best effort - some processes don't take hooks
             if hooked:
@@ -1149,7 +1151,7 @@ class HookManager:
                     # "the app keeps stopping". `pid` may not even be bound if
                     # the failure happened before it was parsed, so resolve it
                     # defensively rather than relying on the local.
-                    print(f"[HookManager] Spawn gating error for {pkg}: {e}")
+                    print(f"[HookManager] Spawn gating error for {locals().get('pkg', 'unknown')}: {e}")
                     resume_pid = locals().get("pid")
                     if resume_pid:
                         try:
@@ -1158,8 +1160,10 @@ class HookManager:
                             pass
 
             device.on("spawn-added", _on_spawned)
+            armed = False
             try:
                 device.enable_spawn_gating()
+                armed = True
                 self._spawn_gating_enabled = True
                 # Pin the device object: without this the callback can be
                 # garbage-collected while frida-server still gates every spawn,
@@ -1175,10 +1179,20 @@ class HookManager:
                 print("[HookManager] Spawn gating enabled (all new apps will be hooked)")
                 return True
             except Exception as e:
-                try:
-                    device.off("spawn-added", _on_spawned)
-                except Exception:
-                    pass
+                # Once gating is armed the callback is a safety-critical resume
+                # path. Keep it pinned even if watchdog startup failed; the
+                # caller will attempt a proper disable and preserve it if that
+                # disable fails.
+                if armed:
+                    with _LIVE_LOCK:
+                        _SPAWN_GATING_DEVICES[serial or ""] = (device, _on_spawned)
+                        _SPAWN_GATING_ARMED.add(serial or "")
+                        _SPAWN_GATING_IDENTITIES[serial or ""] = identity
+                else:
+                    try:
+                        device.off("spawn-added", _on_spawned)
+                    except Exception:
+                        pass
                 self.last_error = f"Could not enable spawn gating: {e}"
                 print(f"[HookManager] {self.last_error}")
                 return False
@@ -1670,36 +1684,57 @@ class HookManager:
         # is cleared here - the remaining steps report their own errors.
         self.last_error = None
 
-        # 3) Enable spawn gating (max 8s) - this is what hooks new apps
+        # 3) Enable spawn gating (max 8s). If the Frida call completes after
+        # the timeout, the worker itself disarms it; otherwise an abandoned
+        # worker can unexpectedly arm the gate after the UI reported failure.
+        gate_lock = _th.Lock()
+        gate_state = {"cancelled": False, "finished": False, "ok": False}
+        self._gate_setup_pending = False
+        serial_key = self.device_serial or ""
+        with _LIVE_LOCK:
+            if serial_key in _SPAWN_GATING_SETUP_PENDING:
+                self.last_error = "A previous spawn gate setup is still finishing"
+                return False
+            _SPAWN_GATING_SETUP_PENDING.add(serial_key)
+
         def _enable_sg():
             try:
-                self._sg_ok = self._enable_spawn_gating(identity)
-            except Exception as e:
-                print(f"[HookManager] Spawn gating setup error: {e}")
-                self._sg_ok = False
-        self._sg_ok = False
+                ok = bool(self._enable_spawn_gating(identity))
+            except Exception as exc:
+                print(f"[HookManager] Spawn gating setup error: {exc}")
+                ok = False
+            with gate_lock:
+                gate_state["finished"] = True
+                gate_state["ok"] = ok
+                cancelled = gate_state["cancelled"]
+            if cancelled:
+                try:
+                    disarmed, detail = self.disable_spawn_gating()
+                    if not disarmed:
+                        print(f"[HookManager] Late gate cleanup failed: {detail}")
+                except Exception as exc:
+                    print(f"[HookManager] Late gate cleanup failed: {exc}")
+            self._gate_setup_pending = False
+            with _LIVE_LOCK:
+                _SPAWN_GATING_SETUP_PENDING.discard(serial_key)
+
         t = _th.Thread(target=_enable_sg, daemon=True)
         t.start()
         t.join(timeout=8.0)
-        if t.is_alive() or not self._sg_ok:
-            # Do not claim "hooks applied" when the mechanism that hooks apps
-            # is not armed. Fall back to hooking the apps that are already
-            # running, so the spoof has some effect, and say plainly that new
-            # apps will need a restart of the hooks.
-            print(
-                "[HookManager] Spawn gating did not enable cleanly - "
-                f"hooking the already-running apps instead ({self.last_error or 'no detail'})"
-            )
-            try:
-                hooked_now = self._hook_running_apps(identity)
-                print(f"[HookManager] Hooked {hooked_now} already-running app process(es)")
-            except Exception as exc:
-                print(f"[HookManager] Could not hook running apps: {exc}")
-            print(
-                "[HookManager] frida-server ready, but automatic hooking of NEW apps "
-                "is off - press Hooks again after the device settles."
-            )
-            return True
+        with gate_lock:
+            if not gate_state["finished"]:
+                gate_state["cancelled"] = True
+                self._gate_setup_pending = True
+                timed_out = True
+            else:
+                timed_out = False
+            gate_ok = gate_state["ok"]
+        if timed_out or not gate_ok:
+            self.last_error = ("Spawn gating setup timed out; late completion will be cleaned up"
+                               if timed_out else
+                               (self.last_error or "Spawn gating could not be enabled"))
+            print(f"[HookManager] {self.last_error}")
+            return False
 
         print("[HookManager] frida-server ready; spawn gating enabled (apps will be hooked when opened).")
         print("[HookManager] Tip: If you have apps already open, close and reopen them to get hooks.")
@@ -1815,19 +1850,26 @@ class HookManager:
             device = self._frida_device(frida, timeout=10)
             # Resume every process the gate is still holding, or they stay
             # frozen (a frozen zygote child looks like a launch that hangs).
-            pending = []
             try:
                 pending = list(device.enumerate_pending_spawn())
-            except Exception:
-                pending = []
+            except Exception as exc:
+                return False, f"could not enumerate gated processes: {exc}"
             for spawn in pending:
                 pid = getattr(spawn, "pid", None)
                 if pid:
                     try:
                         device.resume(pid)
                         detail.append(f"resumed frozen pid {pid}")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # A concurrently resumed process may no longer be
+                        # pending; recheck before concluding it is stranded.
+                        try:
+                            still_pending = any(getattr(item, "pid", None) == pid
+                                                for item in device.enumerate_pending_spawn())
+                        except Exception:
+                            still_pending = True
+                        if still_pending:
+                            return False, f"could not resume gated pid {pid}: {exc}"
             try:
                 device.disable_spawn_gating()
                 detail.append("spawn gating disabled")
@@ -1887,6 +1929,11 @@ class HookManager:
             print("[HookManager] Device not ready")
             return False
 
+        with _LIVE_LOCK:
+            if (self.device_serial or "") in _SPAWN_GATING_SETUP_PENDING:
+                self.last_error = "A previous spawn gate setup is still finishing; try again shortly"
+                return False
+
         # Disarm any gate left over from a previous attempt BEFORE touching
         # frida-server. An armed gate holds frozen children, which makes the
         # server look unreachable and can stall the readiness probe - the hook
@@ -1910,7 +1957,10 @@ class HookManager:
 
         if not self.inject_system_wide(identity):
             print("[HookManager] Could not inject hooks - see last_error")
-            self._abandon_spawn_gating()
+            # A timed-out gate worker owns late cleanup; racing it with a
+            # second disable here can disarm before it has finished enabling.
+            if not getattr(self, "_gate_setup_pending", False):
+                self._abandon_spawn_gating()
             return False
 
         print("[HookManager] All protections applied!")
@@ -1925,11 +1975,12 @@ class HookManager:
         """
         try:
             ok, detail = self.disable_spawn_gating()
-            print(f"[HookManager] Rolled back spawn gating after failure ({detail})")
-            if not ok:
-                # Could not reach Frida to disarm it: restart the server, which
-                # drops every gate and injected agent with it.
-                self._restart_frida_server_for_rollback()
+            if ok:
+                print(f"[HookManager] Rolled back spawn gating after failure ({detail})")
+            else:
+                # Killing an armed server can strand frozen processes. Keep
+                # the callback and janitor alive rather than claim a rollback.
+                print(f"[HookManager] Spawn gate rollback incomplete: {detail}")
         except Exception as exc:
             print(f"[HookManager] Spawn gating rollback failed: {exc}")
 

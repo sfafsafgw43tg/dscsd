@@ -162,14 +162,19 @@ def send_commands(port, commands, timeout=4.0):
                               "no ~/.emulator_console_auth_token was found")
                 return False
             sock.sendall(f"auth {token}\n".encode())
-            if b"KO" in _read_until_marker(sock, deadline):
-                last_error = "emulator console authentication failed"
+            auth_reply = _read_until_marker(sock, deadline).decode("utf-8", errors="replace")
+            if "OK" not in [line.strip() for line in auth_reply.splitlines()]:
+                last_error = "emulator console authentication failed or timed out"
                 return False
         for command in commands:
             sock.sendall(f"{command}\n".encode())
             reply = _read_until_marker(sock, deadline).decode("utf-8", errors="replace")
-            if "KO" in reply:
+            lines = [line.strip() for line in reply.splitlines()]
+            if any(line.startswith("KO") for line in lines):
                 last_error = f"console rejected '{command}': {reply.strip()[:200]}"
+                return False
+            if "OK" not in lines:
+                last_error = f"console did not acknowledge '{command}'"
                 return False
         return True
     except OSError as exc:
