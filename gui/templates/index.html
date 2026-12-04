@@ -292,7 +292,8 @@
                             Use different webcams for different images. Actual camera capabilities
                             depend on your webcam and emulator; phone metadata is best effort.
                         </small>
-                        <small class="hint" id="webcamDiscovery">Checking available webcams…</small>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="loadCameraSources()">Detect webcams</button>
+                        <small class="hint" id="webcamDiscovery">Webcam detection runs only when requested.</small>
                     </div>
                 </form>
             </div>

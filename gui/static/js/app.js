@@ -66,7 +66,6 @@ function escapeAttr(value) {
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
     loadModels();
-    loadCameraSources();
     refreshStatus();  // Load devices + ADB + Frida status
 
     // Socket events

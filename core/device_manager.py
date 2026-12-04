@@ -2290,11 +2290,9 @@ tag.id={tag_id}
                     pname = (proc.info.get("name") or "").lower()
                     cmdline = proc.info.get("cmdline") or []
                     cmdstr = " ".join(str(c) for c in cmdline).lower()
-                    is_emulator = (
-                        "qemu-system" in pname
-                        or "emulator" in pname
-                        or "qemu-system" in cmdstr
-                    )
+                    is_emulator = (pname.startswith("qemu-system-") or
+                                   pname in ("emulator", "emulator.exe",
+                                             "emulator-headless", "emulator-headless.exe"))
                     if is_emulator and avd_name.lower() in cmdstr:
                         try:
                             DeviceManager._kill_process_tree(proc.info["pid"])
@@ -2304,44 +2302,10 @@ tag.id={tag_id}
                 except Exception:  # NoSuchProcess, AccessDenied, etc.
                     pass
         except ImportError:
-            # psutil not available: fall back to taskkill on Windows or
-            # pkill on Linux (coarse, but better than leaving zombies).
-            try:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/F", "/IM", "qemu-system-*.exe"],
-                        capture_output=True, timeout=10,
-                    )
-                    subprocess.run(
-                        ["taskkill", "/F", "/IM", "emulator.exe"],
-                        capture_output=True, timeout=10,
-                    )
-                else:
-                    subprocess.run(
-                        ["pkill", "-9", "-f", f"qemu-system.*{avd_name}"],
-                        capture_output=True, timeout=10,
-                    )
-                    subprocess.run(
-                        ["pkill", "-9", "-f", f"emulator.*{avd_name}"],
-                        capture_output=True, timeout=10,
-                    )
-            except Exception:
-                pass
-
-        # Always run a belt-and-braces Windows taskkill even if psutil
-        # succeeded — some qemu child processes can escape psutil matching
-        # on Windows (e.g. when the parent emulator.exe spawned them with
-        # a different command line).
-        if os.name == "nt":
-            for img in ("qemu-system-x86_64.exe", "qemu-system-aarch64.exe",
-                         "qemu-system-armel.exe", "emulator.exe"):
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/IM", img],
-                        capture_output=True, timeout=10,
-                    )
-                except Exception:
-                    pass
+            # Without process command lines we cannot prove ownership. Never
+            # kill by image name or a loose process-name pattern: that could
+            # terminate another application's emulator or virtual machine.
+            print(f"[DeviceManager] Cannot identify processes for {avd_name}: psutil unavailable")
         if killed:
             print(f"[DeviceManager] Force-killed emulator pid(s) {killed} for AVD {avd_name}")
 
