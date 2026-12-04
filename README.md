@@ -537,30 +537,17 @@ When creating a device (GUI **New Device** dialog or `create` command) you can c
 | `usb0`, `usb1`, … | An external USB camera (the emulator uses it for both facings) |
 | `none` | No camera |
 
-**Front and back are independent cameras.** Pick a different source per facing
-to get two different images, and every device additionally **looks** like it
-has two unrelated physical sensors to the apps inside it:
+**Webcam capture:** choose `webcam0` as the back source and `emulated` as
+front when you have one physical camera. Choose two different webcams if you
+need different live images; using the same webcam twice may be unsupported or
+show the same image, depending on the host and emulator. The emulator's
+`-webcam-list` determines the camera IDs, including on Windows.
 
-- **Two different webcams** preset → back `webcam0`, front `webcam1`;
-  **Two virtual sources** preset → back `virtualscene`, front `emulated`.
-- Each camera reports the sensor the **selected phone actually has**
-  (`profiles/device_profiles.py` → `CAMERA_PROFILES`, e.g. a Galaxy S24 Ultra
-  reports its 200 MP ISOCELL HP2SX main + 12 MP selfie sensor, a Pixel 8 its
-  ISOCELL GN2), never the emulator's generic synthetic camera and never a
-  random "phone-ish" sensor. Plus its own serial, resolution, focal length,
-  aperture, orientation, pose, frame rate and **stream-size list** (the
-  emulator's 640×480/1280×720-only list is itself a tell). Unknown/custom
-  models fall back to a per-facing pool so the two still differ.
-  (`identity.camera_specs`, shown in 📋 Details). The Frida camera hook
-  (`frida_toolkit/scripts/camera_hooks.js`) applies them to Camera2
-  characteristics and the Camera1 `CameraInfo`/`Parameters`, so
-  `getCameraCharacteristics("0")` and `("1")` no longer return the same
-  sensor, and `SCALER_AVAILABLE_STREAM_CONFIGURATIONS` lists that sensor's
-  sizes. This works on existing devices too (specs are backfilled the next
-  time you change cameras) and only needs hooks to be applied.
-- Using the *same* source on both facings (`webcam0` + `webcam0`) still works
-  but is reported as a hint, because then both cameras show identical images.
-  You need two different inputs for two different pictures.
+The device details show the target phone's camera profile, not verified webcam
+hardware. Hooks attempt limited phone-like Camera2 identity metadata where
+supported, but leave camera IDs, orientation, supported sizes, stream formats,
+and camera parameters under emulator control to avoid breaking capture. A
+webcam does not acquire a phone's sensor or capabilities through spoofing.
 
 The GUI has **Two different webcams** / **Two virtual sources** presets (plus the older **“Use webcam0 for both”** shortcut, which warns that both cameras will then see the same images), and the device details dialog can change the cameras later (restart the device to apply). Global defaults live in **⚙️ Settings → Default cameras** (saved to `data/settings.json` and pre-filled in the **New Device** dialog). The choice is saved in `data/devices/<name>.json`, written to `hw.camera.front`/`hw.camera.back` in the AVD `config.ini`, and also passed at launch as `-camera-front`/`-camera-back` so it always wins.
 

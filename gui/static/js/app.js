@@ -66,6 +66,7 @@ function escapeAttr(value) {
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
     loadModels();
+    loadCameraSources();
     refreshStatus();  // Load devices + ADB + Frida status
 
     // Socket events
@@ -767,6 +768,36 @@ function populateModelSelect() {
 
         select.appendChild(group);
     }
+}
+
+async function loadCameraSources() {
+    const hint = document.getElementById('webcamDiscovery');
+    try {
+        const response = await fetch('/api/cameras');
+        if (!response.ok) throw new Error('Camera discovery request failed');
+        const data = await response.json();
+        const list = document.getElementById('cameraOptions');
+        if (list) {
+            for (const name of data.webcams || []) {
+                if (Array.from(list.options).some(option => option.value === name)) continue;
+                const option = document.createElement('option');
+                option.value = name;
+                option.label = `Host ${name}`;
+                list.appendChild(option);
+            }
+        }
+        if (hint) hint.textContent = data.webcams?.length
+            ? `Detected by the Android emulator: ${data.webcams.join(', ')}. Restart after changing a running device.`
+            : (data.webcam_error || 'No webcams detected.');
+    } catch (error) {
+        if (hint) hint.textContent = `Webcam detection unavailable: ${error.message}`;
+    }
+}
+
+function useWebcamForBack() {
+    document.getElementById('cameraBack').value = 'webcam0';
+    document.getElementById('cameraFront').value = 'emulated';
+    showToast('Back camera uses webcam0; front camera remains emulated', 'info');
 }
 
 function useWebcamForBoth() {
@@ -1728,7 +1759,7 @@ async function showDeviceDetails(name) {
                 const specs = (identity && identity.camera_specs) || device.camera_specs || {};
                 const b = specs.back, f = specs.front;
                 if (!b && !f) {
-                    return '<small class="hint">Per-camera sensor identity is generated on the next launch (relaunch or re-apply hooks).</small>';
+                    return '<small class="hint">Phone profile metadata is generated on the next launch; actual capture capabilities depend on the webcam.</small>';
                 }
                 const row = (label, s) => s ? `
                     <div class="camera-spec-row">
@@ -1737,7 +1768,7 @@ async function showDeviceDetails(name) {
                         <span class="camera-spec-meta">${s.res_width}×${s.res_height} · f/${escapeHtml(String(s.aperture))} · ${escapeHtml(String(s.focal_length))} mm · ${escapeHtml(String(s.orientation))}°</span>
                         <span class="camera-spec-meta mono">sn ${escapeHtml(s.serial || '')}</span>
                     </div>` : '';
-                return `<div class="camera-specs">${row('Back', b)}${row('Front', f)}</div>`;
+                return `<small class="hint">Target phone profile (not actual webcam capabilities)</small><div class="camera-specs">${row('Back', b)}${row('Front', f)}</div>`;
             })()}
             <div class="camera-grid">
                 <div>
@@ -1766,8 +1797,8 @@ async function showDeviceDetails(name) {
             </div>
             <small class="hint">
                 <code>webcam0</code>/<code>webcam1</code> pass different PC webcams through, one per facing —
-                the only way to get two genuinely different real images. Either way the <em>identity</em>
-                (sensor model, serial, resolution, focal length, orientation) is independently spoofed per camera by the Frida hooks.
+                the only way to get two different real images. Available resolutions and camera
+                controls come from the emulator and webcam; phone-like metadata is best effort.
                 ${device.running ? ' Restart the device to apply source changes.' : ''}
             </small>
 

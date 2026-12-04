@@ -152,15 +152,13 @@ check("camera_hooks.js exists and defines the installer", "_installCameraHooks" 
 check("hooks Camera2 characteristics",
       "getCameraCharacteristics" in hooks_js and "LENS_FACING" in hooks_js)
 check("spoofs sensor serial per facing", "android.sensor.info.serialNumber" in hooks_js)
-check("spoofs physical size / pixel array",
-      "android.sensor.info.physicalSize" in hooks_js and "android.sensor.info.pixelArraySize" in hooks_js)
-check("spoofs focal length + aperture",
-      "availableFocalLengths" in hooks_js and "availableApertures" in hooks_js)
-check("spoofs orientation and pose",
-      "android.sensor.orientation" in hooks_js and "android.lens.poseTranslation" in hooks_js)
-check("hooks Camera1 API", "android.hardware.Camera" in hooks_js and "getCameraInfo" in hooks_js)
-check("never throws into the app",
-      hooks_js.count("catch (e)") >= 8 and "setImmediate" in hooks_js)
+check("real stream configurations are not fabricated",
+      'android.scaler.availableStreamConfigurations' not in hooks_js)
+check("camera enumeration and parameters are not overwritten",
+      'getNumberOfCameras.implementation' not in hooks_js and 'cam.setParameters' not in hooks_js)
+check("camera orientation and sensor sizes are not fabricated",
+      'android.sensor.orientation' not in hooks_js and 'android.sensor.info.pixelArraySize' not in hooks_js)
+check("best-effort metadata is guarded", 'catch (e)' in hooks_js and 'setImmediate' in hooks_js)
 check("no obvious placeholder / undefined helper",
       "new android.graphics.Rect" not in hooks_js and "ImageFormat" not in hooks_js)
 

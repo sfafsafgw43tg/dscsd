@@ -383,30 +383,21 @@ def create_app():
             {"value": "usb0", "label": "External USB camera (both facings)"},
             {"value": "none", "label": "No camera"},
         ]
-        # Report the host webcams this machine actually has, so the dashboard
-        # can offer real independent cameras instead of a guess.
-        webcams, webcam_error = [], None
-        try:
-            import platform
-            if platform.system() == "Windows":
-                webcam_error = "host webcam detection is Linux/macOS only here"
-            else:
-                import glob
-                devices = sorted(glob.glob("/dev/video*"))
-                webcams = [f"webcam{i}" for i, _ in enumerate(devices)]
-                if not webcams:
-                    webcam_error = "no /dev/video* devices found"
-        except Exception as exc:
-            webcam_error = str(exc)
+        from core.webcams import list_webcams
+        webcams, webcam_error = list_webcams()
+        known = {item["value"] for item in options}
+        for webcam in webcams:
+            if webcam not in known:
+                options.append({"value": webcam, "label": f"Host {webcam} (real camera)"})
         return jsonify({
             "front_default": CAMERA_DEFAULT_FRONT,
             "back_default": CAMERA_DEFAULT_BACK,
             "options": options,
             "webcams": webcams,
             "webcam_error": webcam_error,
-            # Independent-sensor identity is spoofed by camera_hooks.js for
-            # every device, whatever the sources are.
-            "independent_identity": True,
+            # Camera metadata hooks are best-effort; the actual webcam and
+            # emulator determine capture support and camera identities.
+            "independent_identity": False,
         })
 
     @app.route("/api/devices/<name>/camera", methods=["POST"])

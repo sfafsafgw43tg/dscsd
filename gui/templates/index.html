@@ -271,6 +271,10 @@
                             <option value="none">Disabled</option>
                         </datalist>
                         <div class="inline-action-row">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="useWebcamForBack()"
+                                    title="Back = webcam0, front = emulated; suitable for one physical webcam">
+                                Use webcam0 for back
+                            </button>
                             <button type="button" class="btn btn-secondary btn-sm" onclick="applyCreateCameraPreset('independent')"
                                     title="Back = webcam0, front = webcam1: two physically different real cameras">
                                 Two different webcams
@@ -285,10 +289,10 @@
                             </button>
                         </div>
                         <small class="hint inline-hint">
-                            Front and back are always reported to apps as two independent sensors
-                            (different model, serial, resolution and focal length). Pick two different
-                            sources if you also want two different images.
+                            Use different webcams for different images. Actual camera capabilities
+                            depend on your webcam and emulator; phone metadata is best effort.
                         </small>
+                        <small class="hint" id="webcamDiscovery">Checking available webcams…</small>
                     </div>
                 </form>
             </div>
